@@ -68,4 +68,9 @@ Every line in `compiler.py` takes **4 parts**:
 | **`cmp`** | `00001010` | Compares `address1` and `address2` → `address3` | `cmp r1 r2 r0` |
 | **`sub`** | `00011001` | `address1 - address2` → `address3` | `sub r1 r2 r0` |
 | **`load`** | `00011111` | Saves number `address1` into register `address3` | `load #5 0 r1` |
-```[cite: 2, 3]
+
+# Video example<br>
+
+https://github.com/user-attachments/assets/6e3d928b-18e3-4364-93fd-6e2591accfbc
+
+
