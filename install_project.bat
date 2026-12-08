@@ -1,8 +1,26 @@
 @echo off
-set "TARGET=%USERPROFILE%\AppData\LocalLow\SebastianLague\Digital Logic Sim\Projects"
-if not exist "%TARGET%" mkdir "%TARGET%"
-xcopy /E /I /Y "%~dp0arithmetic_computer" "%TARGET%\arithmetic_computer"
+setlocal
+
+set "SRC=%~dp0arithmetic_computer"
+set "BASE=%USERPROFILE%\AppData\LocalLow\SebastianLague"
+
+if not exist "%SRC%" (
+    echo [ERROR] Could not find the "arithmetic_computer" folder next to this script.
+    pause
+    exit /b 1
+)
+
+if exist "%BASE%\Digital-Logic-Sim" (
+    set "DEST=%BASE%\Digital-Logic-Sim\Projects\arithmetic_computer"
+) else if exist "%BASE%\Digital Logic Sim" (
+    set "DEST=%BASE%\Digital Logic Sim\Projects\arithmetic_computer"
+) else (
+    set "DEST=%BASE%\Digital-Logic-Sim\Projects\arithmetic_computer"
+)
+
+xcopy "%SRC%" "%DEST%" /E /I /Y >nul
+echo [SUCCESS] Installed arithmetic_computer to:
+echo %DEST%
 echo.
-echo Done! arithmetic_computer has been installed into Digital Logic Sim.
-echo Open Digital Logic Sim, click Open Project, and select arithmetic_computer.
+echo Open Digital Logic Sim and click "Open Project" to load it.
 pause
