@@ -1,6 +1,3 @@
-import ast
-import re
-
 OPCODES = {
     "xor": 0,
     "or": 1,
@@ -15,110 +12,112 @@ OPCODES = {
     "cmp": 10,
     "sub": 25,
     "load": 31,
+    "write": 31,
 }
 
-AST_OP_MAP = {
-    ast.Add: "add",
-    ast.Sub: "sub",
-    ast.Mult: "mul",
-    ast.LShift: "lshift",
-    ast.RShift: "rshift",
-    ast.BitXor: "xor",
-    ast.BitOr: "or",
-    ast.BitAnd: "and",
-}
 
-def normalize_equation(expr: str) -> str:
-    # Convert human words to Python bitwise/math operators for AST parsing
-    expr = re.sub(r"\bleft\s+shi[f]?t\b", "<<", expr, flags=re.IGNORECASE)
-    expr = re.sub(r"\bright\s+shi[f]?t\b", ">>", expr, flags=re.IGNORECASE)
-    expr = re.sub(r"\bxor\b", "^", expr, flags=re.IGNORECASE)
-    expr = re.sub(r"\band\b", "&", expr, flags=re.IGNORECASE)
-    expr = re.sub(r"\bor\b", "|", expr, flags=re.IGNORECASE)
-    return expr
+def parse_byte(token: str) -> int:
+    token = token.strip()
+    if len(token) == 8 and set(token) <= {"0", "1"}:
+        return int(token, 2)
+    val = int(token, 0)
+    if not 0 <= val <= 255:
+        raise ValueError(f"Byte value {val} must be between 0 and 255.")
+    return val
 
-class EquationCompiler:
-    def __init__(self):
-        self.instructions = []  # List of (mnemonic, mj, mi, ms, description)
-        self.next_reg = 1       # r0 is reserved for final output; temps start at r1
 
-    def alloc_reg(self) -> int:
-        reg = self.next_reg
-        if reg > 15:
-            raise ValueError("Expression too deep: ran out of 4-bit RAM registers (r1-r15).")
-        self.next_reg += 1
-        return reg
-
-    def emit_load(self, val: int, reg: int):
+def parse_operand(token: str, is_destination: bool = False) -> int:
+    token = token.strip().lower()
+    if token.startswith("#"):
+        val = int(token[1:])
         if not 0 <= val <= 127:
-            raise ValueError(f"Immediate literal {val} must be between 0 and 127.")
-        # Op=31 (load), MJ=val, MI=0, MS=reg
-        self.instructions.append(("load", val, 0, reg, f"load #{val} r{reg}"))
+            raise ValueError(f"Immediate value {val} must be between 0 and 127.")
+        return val  # 0xxx xxxx (Immediate)
+    if token.startswith("r"):
+        reg = int(token[1:])
+        if not 0 <= reg <= 15:
+            raise ValueError(f"Register r{reg} must be between r0 and r15.")
+        # MS destination uses raw register address; MJ/MI direct reads set bit 7 (1xxx xxxx)
+        return reg if is_destination else (128 | reg)
+    return parse_byte(token)
 
-    def emit_alu(self, mnemonic: str, left_reg: int, right_reg: int, dest_reg: int):
-        # Direct register reads set bit 7 (128 | reg); destination MS is raw reg
-        mj = 128 | left_reg
-        mi = 128 | right_reg
-        ms = dest_reg
-        self.instructions.append((mnemonic, mj, mi, ms, f"{mnemonic} r{left_reg} r{right_reg} r{dest_reg}"))
 
-    def compile_node(self, node, target_reg: int = None) -> int:
-        if isinstance(node, ast.Constant) and isinstance(node.value, int):
-            reg = target_reg if target_reg is not None else self.alloc_reg()
-            self.emit_load(node.value, reg)
-            return reg
+def assemble_line(line: str) -> tuple[int, int]:
+    parts = line.replace(",", " ").split()
+    if not parts:
+        raise ValueError("Empty line")
 
-        if isinstance(node, ast.BinOp):
-            op_type = type(node.op)
-            if op_type not in AST_OP_MAP:
-                raise ValueError(f"Unsupported operator: {op_type.__name__}")
+    first = parts[0].lower()
 
-            mnemonic = AST_OP_MAP[op_type]
-            saved_next_reg = self.next_reg
+    # Option 1: Full 4-part assembly mnemonic (e.g., "load #5 0 r1" or "add r1 r2 r0")
+    if first in OPCODES:
+        if len(parts) != 4:
+            raise ValueError(
+                "All 4 fields are required: '<op> <addr1> <addr2> <addr3>' "
+                "(use 0 or 00000000 for unused addresses, e.g., 'load #5 0 r1')."
+            )
+        op = OPCODES[first]
+        mj = parse_operand(parts[1], is_destination=False)
+        mi = parse_operand(parts[2], is_destination=False)
+        ms = parse_operand(parts[3], is_destination=True)
 
-            left_reg = self.compile_node(node.left)
-            right_reg = self.compile_node(node.right)
+    # Option 2: Raw 4-byte machine code in binary or decimal (e.g., "00011111 00000101 00000000 00000001")
+    elif len(parts) == 4:
+        op, mj, mi, ms = (parse_byte(p) for p in parts)
 
-            # Free temporary registers used by sub-expressions
-            self.next_reg = saved_next_reg
+    # Option 3: Continuous 32-bit binary string
+    elif len(parts) == 1 and len(first) == 32 and set(first) <= {"0", "1"}:
+        op = int(first[0:8], 2)
+        mj = int(first[8:16], 2)
+        mi = int(first[16:24], 2)
+        ms = int(first[24:32], 2)
 
-            dest_reg = target_reg if target_reg is not None else self.alloc_reg()
-            self.emit_alu(mnemonic, left_reg, right_reg, dest_reg)
-            return dest_reg
+    else:
+        raise ValueError(
+            f"Unrecognized instruction '{parts[0]}'. "
+            f"Enter 4 fields: '<op> <addr1> <addr2> <addr3>' or 4 binary/decimal bytes."
+        )
 
-        raise ValueError(f"Unsupported syntax in equation: {ast.dump(node)}")
+    top_rom = (op << 8) | mj
+    bottom_rom = (mi << 8) | ms
+    return top_rom, bottom_rom
 
-def compile_equation(raw_eq: str):
-    cleaned = normalize_equation(raw_eq)
-    tree = ast.parse(cleaned, mode="eval")
-    compiler = EquationCompiler()
-    # Force the root of the equation to store its final result in r0
-    compiler.compile_node(tree.body, target_reg=0)
 
-    top_rom = []
-    bottom_rom = []
-    asm_lines = []
+def main():
+    print("Enter 4-field machine code one row at a time:")
+    print("  Mnemonic: load #5 0 r1   |   add r1 r2 r0")
+    print("  Binary:   00011111 00000101 00000000 00000001")
+    print("Type 'done' when finished:\n")
 
-    for mnemonic, mj, mi, ms, desc in compiler.instructions:
-        op = OPCODES[mnemonic]
-        top_rom.append((op << 8) | mj)
-        bottom_rom.append((mi << 8) | ms)
-        asm_lines.append(desc)
+    top_numbers = []
+    bottom_numbers = []
 
-    return asm_lines, top_rom, bottom_rom
+    while True:
+        try:
+            line = input(f"Row {len(top_numbers)}: ").strip()
+        except EOFError:
+            break
 
-if __name__ == "__main__":
-    eq = input("Enter equation (e.g., (5+7)+(8*11)+(10 left shift 1)): ").strip()
-    asm, top, bottom = compile_equation(eq)
+        if not line:
+            continue
+        if line.lower() in ("done", "exit", "quit", "run"):
+            break
 
-    print("\n=== Generated Assembly ===")
-    for i, line in enumerate(asm):
-        print(f"Row {i}: {line}")
+        try:
+            top, bot = assemble_line(line)
+            top_numbers.append(top)
+            bottom_numbers.append(bot)
+        except ValueError as e:
+            print(f"  Error: {e}")
 
     print("\n=== Top ROM Numbers ===")
-    for n in top:
-        print(n)
+    for num in top_numbers:
+        print(num)
 
     print("\n=== Bottom ROM Numbers ===")
-    for n in bottom:
-        print(n)
+    for num in bottom_numbers:
+        print(num)
+
+
+if __name__ == "__main__":
+    main()
